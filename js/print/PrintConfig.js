@@ -585,19 +585,24 @@
       Math.sqrt(MAX_CANVAS_PIXELS / (w * h)) * 25.4
     )));
   }
-  function renderLabel(project, ds, slot, cell, scale, dpi) {
-    const label = project.label, pxPerMM = dpi * scale / 25.4;
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(label.width * pxPerMM));
-    canvas.height = Math.max(1, Math.round(label.height * pxPerMM));
-    if (canvas.width > MAX_CANVAS_EDGE || canvas.height > MAX_CANVAS_EDGE || canvas.width * canvas.height > MAX_CANVAS_PIXELS)
-      throw new Error('The label is too large to render for printing in this browser.');
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Could not create a canvas for print rendering.');
-    const record = slot.index == null || !ds ? null : MARQ.Data.recordView(slot.index, ds);
-    MARQ.Renderer.draw(ctx, project, record, pxPerMM, {});
-    const src = canvas.toDataURL('image/png');
-    if (src === 'data:,') throw new Error('The browser could not encode a print label image.');
+  function renderLabel(project, ds, slot, cell, scale, dpi, imageCache) {
+    const key = slot.index == null ? '__template__' : String(slot.index);
+    let src = imageCache && imageCache.get(key);
+    if (!src) {
+      const label = project.label, pxPerMM = dpi * scale / 25.4;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(label.width * pxPerMM));
+      canvas.height = Math.max(1, Math.round(label.height * pxPerMM));
+      if (canvas.width > MAX_CANVAS_EDGE || canvas.height > MAX_CANVAS_EDGE || canvas.width * canvas.height > MAX_CANVAS_PIXELS)
+        throw new Error('The label is too large to render for printing in this browser.');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Could not create a canvas for print rendering.');
+      const record = slot.index == null || !ds ? null : MARQ.Data.recordView(slot.index, ds);
+      MARQ.Renderer.draw(ctx, project, record, pxPerMM, {});
+      src = canvas.toDataURL('image/png');
+      if (src === 'data:,') throw new Error('The browser could not encode a print label image.');
+      if (imageCache) imageCache.set(key, src);
+    }
     const img = document.createElement('img');
     img.className = 'print-label-art';
     img.alt = 'Printed label';
@@ -679,7 +684,13 @@
     style.textContent = '@page{size:' + sheet.w + 'mm ' + sheet.h + 'mm;margin:0;}';
     document.head.appendChild(style); printStyle = style;
     build(root, calibration);
-    return Promise.all(Array.from(root.querySelectorAll('img')).map(img => img.decode())).then(() => {
+    const seenSrc = new Set();
+    const decodeTargets = Array.from(root.querySelectorAll('img')).filter(img => {
+      if (seenSrc.has(img.src)) return false;
+      seenSrc.add(img.src);
+      return true;
+    });
+    return Promise.all(decodeTargets.map(img => img.decode())).then(() => {
       root.hidden = false;
       const dialog = $('modal');
       if (dialog && dialog.open) dialog.close();
@@ -729,20 +740,25 @@
       if (MARQ.Images && MARQ.Images.ready) await MARQ.Images.ready(project);
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
       const dpi = renderDpi(label, job.layout.footprint.scale);
-      await showPrintContent(job.layout.sheet, (printRoot, calibration) => job.pages.forEach((slots, pageIndex) => {
-        const sheet = document.createElement('section');
-        sheet.className = 'print-sheet';
-        sheet.setAttribute('aria-label', 'Print sheet ' + (pageIndex + 1));
-        sheet.dataset.pageIndex = String(pageIndex);
-        sheet.style.width = job.layout.sheet.w + 'mm';
-        sheet.style.height = job.layout.sheet.h + 'mm';
-        const content = document.createElement('div');
-        content.dataset.width = String(job.layout.sheet.w); content.dataset.height = String(job.layout.sheet.h);
-        applyCalibration(content, calibration);
-        slots.forEach(slot => content.appendChild(renderLabel(project, ds, slot, slot, job.layout.footprint.scale, dpi)));
-        sheet.appendChild(content);
-        printRoot.appendChild(sheet);
-      }));
+      const imageCache = new Map();
+      await showPrintContent(job.layout.sheet, (printRoot, calibration) => {
+        const frag = document.createDocumentFragment();
+        job.pages.forEach((slots, pageIndex) => {
+          const sheet = document.createElement('section');
+          sheet.className = 'print-sheet';
+          sheet.setAttribute('aria-label', 'Print sheet ' + (pageIndex + 1));
+          sheet.dataset.pageIndex = String(pageIndex);
+          sheet.style.width = job.layout.sheet.w + 'mm';
+          sheet.style.height = job.layout.sheet.h + 'mm';
+          const content = document.createElement('div');
+          content.dataset.width = String(job.layout.sheet.w); content.dataset.height = String(job.layout.sheet.h);
+          applyCalibration(content, calibration);
+          slots.forEach(slot => content.appendChild(renderLabel(project, ds, slot, slot, job.layout.footprint.scale, dpi, imageCache)));
+          sheet.appendChild(content);
+          frag.appendChild(sheet);
+        });
+        printRoot.appendChild(frag);
+      });
     } catch (error) {
       cleanupPrint();
       console.error(error);
@@ -771,12 +787,14 @@
     nav.append(prev, lab, next);
     const meta = mk('div', 'print-meta'); meta.id = 'pc-meta';
     const warn = mk('div', 'hint warn'); warn.id = 'pc-warn';
-    const printButton = mk('button', 'chip act', 'Print labels'); printButton.type = 'button'; printButton.id = 'pc-print';
+    const printButton = mk('button', 'chip act pc-print-btn', 'Print labels'); printButton.type = 'button'; printButton.id = 'pc-print';
+    printButton.title = 'Print labels (Enter / Ctrl+Enter)';
     printButton.onclick = printLabels;
     right.append(stage, nav, meta, warn, printButton);
     grid.append(form, right); body.appendChild(grid);
     dialog.showModal();
     sync(true);
+    printButton.focus({ preventScroll: true });
   }
 
   function onState() { if (ui.open) sync(false); }
@@ -786,10 +804,31 @@
     const a = $('btn-pprev'), b = $('btn-print');
     if (a) a.onclick = show; if (b) b.onclick = show;
     const dialog = $('modal');
-    if (dialog) dialog.addEventListener('close', () => {
-      if (!dialog.classList.contains('print-wide') && !ui.open) return;
-      ui.open = false; cancelAnimationFrame(ui.raf); dialog.classList.remove('print-wide');
-    });
+    if (dialog) {
+      dialog.addEventListener('close', () => {
+        if (!dialog.classList.contains('print-wide') && !ui.open) return;
+        ui.open = false; cancelAnimationFrame(ui.raf); dialog.classList.remove('print-wide');
+      });
+      dialog.addEventListener('keydown', e => {
+        if (!ui.open || !dialog.open) return;
+        if (e.key !== 'Enter') return;
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          printLabels();
+          return;
+        }
+        if (e.shiftKey || e.altKey) return;
+        const active = document.activeElement;
+        if (active && active.id === 'pc-print') {
+          e.preventDefault();
+          printLabels();
+          return;
+        }
+        if (active && /INPUT|SELECT|TEXTAREA|BUTTON/.test(active.tagName)) return;
+        e.preventDefault();
+        printLabels();
+      });
+    }
     window.addEventListener('afterprint', cleanupPrint);
     MARQ.Bus.on('state:changed', onState); MARQ.Bus.on('state:replaced', onState);
     MARQ.Bus.on('images:loaded', () => { if (ui.open) paintPreview(); });

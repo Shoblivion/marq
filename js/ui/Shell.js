@@ -368,7 +368,8 @@
         ['Move selected elements', 'Arrow keys (0.2 mm)'], ['Move selected elements precisely', 'Shift+Arrow keys (1 mm)'],
         ['Bring forward / Send backward', 'Ctrl+] / Ctrl+['], ['Bring to front / Send to back', 'Ctrl+Shift+] / Ctrl+Shift+['],
         ['Zoom in / out', 'Ctrl++ / Ctrl+-'], ['Fit / 100% zoom', 'Ctrl+0 / Ctrl+1'],
-        ['Previous / Next data record', 'Alt+← / Alt+→'], ['Finish / cancel inline text editing', 'Enter / Escape'],
+        ['Previous / Next data record', 'Alt+← / Alt+→'], ['Print setup / print', 'Ctrl+P'],
+        ['Finish / cancel inline text editing', 'Enter / Escape'],
         ['Keyboard shortcuts', 'F1']
       ];
       const table = el('table', 'shortcut-table'), head = el('thead'), hr = el('tr');
@@ -420,7 +421,12 @@
       }
       if (!(e.ctrlKey || e.metaKey) || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
       const k = e.key.toLowerCase();
-      if (k === 'z') { e.preventDefault(); e.shiftKey ? MARQ.Store.redo() : MARQ.Store.undo(); }
+      if (k === 'p') {
+        e.preventDefault();
+        if (MARQ.PrintConfig && MARQ.PrintConfig.ui && MARQ.PrintConfig.ui.open) MARQ.PrintConfig.print();
+        else if (!$('modal').open) printPreview();
+      }
+      else if (k === 'z') { e.preventDefault(); e.shiftKey ? MARQ.Store.redo() : MARQ.Store.undo(); }
       else if (k === 'y') { e.preventDefault(); MARQ.Store.redo(); }
       else if (k === 's') { e.preventDefault(); $('btn-save').click(); }
       else if (k === '=' || k === '+') { e.preventDefault(); MARQ.CanvasView.zoomBy(1.25); }
